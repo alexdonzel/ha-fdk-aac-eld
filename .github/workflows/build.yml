@@ -1,0 +1,134 @@
+name: Build and release
+
+# Builds eld-enc from the pinned FDK AAC release (fdk-aac.version) for each
+# architecture, and publishes a release when the code, the packaging or the
+# upstream version changes. A weekly run picks up new upstream releases.
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "scripts/**"
+      - "custom_components/**"
+      - "fdk-aac.version"
+      - "NOTICE-FDK-AAC"
+      - "README.md"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide what to build
+        id: plan
+        run: |
+          pinned=$(cat fdk-aac.version)
+          # Latest upstream release tag (vX.Y.Z)
+          latest=$(git ls-remote --tags --refs https://github.com/mstorsjo/fdk-aac \
+            | awk -F/ '{print $3}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)
+          tag=$(printf '%s\n%s\n' "$pinned" "$latest" | sort -V | tail -n1)
+          base=${tag#v}
+          last=$(git tag --list "$base.*" --sort=-v:refname | head -n1)
+          build=$(( ${last##*.} + 1 ))
+          release=true
+          if [ "${{ github.event_name }}" = schedule ] && [ "$tag" = "$pinned" ]; then
+            release=false  # nothing new upstream
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$base.$build" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "FDK AAC $tag, version $base.$build, release: $release"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            machine: x86_64
+          - runner: ubuntu-24.04-arm
+            machine: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and selftest in Alpine (static musl binary)
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w alpine:3.22 \
+            sh scripts/build.sh "${{ needs.plan.outputs.tag }}"
+          test "$(uname -m)" = "${{ matrix.machine }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eld-enc-${{ matrix.machine }}
+          path: dist/${{ matrix.machine }}/eld-enc
+          if-no-files-found: error
+
+  release:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Package
+        run: |
+          set -eu
+          echo "$TAG" > fdk-aac.version
+          jq --arg v "$VERSION" '.version = $v' custom_components/fdk_aac_eld/manifest.json > m.json
+          mv m.json custom_components/fdk_aac_eld/manifest.json
+
+          pkg=dist/pkg
+          mkdir -p "$pkg"
+          cp custom_components/fdk_aac_eld/* README.md NOTICE-FDK-AAC LICENSE.md "$pkg/"
+          for machine in x86_64 aarch64; do
+            install -D -m 755 "artifacts/eld-enc-$machine/eld-enc" "$pkg/bin/$machine/eld-enc"
+          done
+          (cd "$pkg" && zip -qr ../fdk_aac_eld.zip .)
+
+          # The FDK AAC licence requires the complete source alongside binaries
+          git clone --quiet --depth 1 --branch "$TAG" https://github.com/mstorsjo/fdk-aac build/fdk-aac
+          git -C build/fdk-aac archive --prefix="fdk-aac-${TAG#v}/" \
+            -o "$PWD/dist/fdk-aac-${TAG#v}-source.tar.gz" HEAD
+          git archive --prefix=eld-enc/ -o dist/eld-enc-source.tar.gz HEAD
+
+          (cd dist && sha256sum fdk_aac_eld.zip *.tar.gz > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Commit and release
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add fdk-aac.version custom_components/fdk_aac_eld/manifest.json
+          git commit -m "Release $VERSION (FDK AAC $TAG)"
+          git tag "$VERSION"
+          git push origin HEAD "$VERSION"
+          gh release create "$VERSION" --title "$VERSION" \
+            --notes "eld-enc built from the unmodified FDK AAC $TAG for x86_64 and aarch64. Read the README and NOTICE-FDK-AAC before use: the FDK AAC licence grants no patent rights." \
+            dist/fdk_aac_eld.zip dist/fdk-aac-*-source.tar.gz dist/eld-enc-source.tar.gz dist/SHA256SUMS

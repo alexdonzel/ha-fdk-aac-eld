@@ -1,0 +1,6 @@
+{
+  "name": "AAC-ELD encoder for HomeKit camera talk-back",
+  "zip_release": true,
+  "filename": "fdk_aac_eld.zip",
+  "homeassistant": "2026.11.0"
+}
