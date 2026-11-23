@@ -35,7 +35,7 @@
 
 struct options {
     int rate, channels, bitrate, frame;
-    int asc, selftest;
+    int asc, selftest, loas;
 };
 
 static int open_encoder(HANDLE_AACENCODER *enc, const struct options *o)
@@ -50,7 +50,10 @@ static int open_encoder(HANDLE_AACENCODER *enc, const struct options *o)
         { AACENC_CHANNELMODE, o->channels == 2 ? MODE_2 : MODE_1 },
         { AACENC_BITRATEMODE, 0 },  /* constant bit rate */
         { AACENC_BITRATE, (UINT)o->bitrate },
-        { AACENC_TRANSMUX, TT_MP4_RAW },
+        { AACENC_TRANSMUX, o->loas ? TT_MP4_LOAS : TT_MP4_RAW },
+        /* LOAS: repeat the stream config in every frame, so a reader can
+           start at any frame */
+        { AACENC_HEADER_PERIOD, o->loas ? 1 : 0 },
         { AACENC_AFTERBURNER, 1 },
     };
     for (size_t i = 0; i < sizeof(params) / sizeof(params[0]); i++) {
@@ -96,10 +99,12 @@ static int read_full(FILE *f, void *buf, size_t len)
     return got == len ? 0 : (got == 0 ? 1 : -1);
 }
 
-static int write_au(const uint8_t *au, int len)
+static int write_au(const uint8_t *au, int len, int loas)
 {
+    /* LOAS frames are self-delimiting; raw frames get a length prefix */
     uint8_t hdr[2] = { (uint8_t)(len >> 8), (uint8_t)len };
-    if (fwrite(hdr, 1, 2, stdout) != 2 || fwrite(au, 1, (size_t)len, stdout) != (size_t)len)
+    if ((!loas && fwrite(hdr, 1, 2, stdout) != 2) ||
+        fwrite(au, 1, (size_t)len, stdout) != (size_t)len)
         return -1;
     /* Talk-back is live audio, so hand each frame on immediately */
     return fflush(stdout);
@@ -122,7 +127,7 @@ static int run(HANDLE_AACENCODER enc, const struct options *o)
             fprintf(stderr, "eld-enc: encoding failed\n");
             return 1;
         }
-        if (n > 0 && write_au(au, n) < 0)
+        if (n > 0 && write_au(au, n, o->loas) < 0)
             return errno == EPIPE ? 0 : 1;
         if (r == 1 && n == 0)
             return 0;
@@ -195,13 +200,15 @@ static int selftest(HANDLE_AACENCODER enc, const AACENC_InfoStruct *info,
 
 static int parse(int argc, char **argv, struct options *o)
 {
-    *o = (struct options){ 16000, 1, 24000, 480, 0, 0 };
+    *o = (struct options){ 16000, 1, 24000, 480, 0, 0, 0 };
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "--asc"))
             o->asc = 1;
         else if (!strcmp(a, "--selftest"))
             o->selftest = 1;
+        else if (!strcmp(a, "--loas"))
+            o->loas = 1;
         else if (i + 1 < argc && (!strcmp(a, "-r") || !strcmp(a, "-c") ||
                                   !strcmp(a, "-b") || !strcmp(a, "-f"))) {
             int v = atoi(argv[++i]);
@@ -214,6 +221,8 @@ static int parse(int argc, char **argv, struct options *o)
         } else
             return -1;
     }
+    if (o->selftest)
+        o->loas = 0; /* the selftest decodes raw frames */
     if (o->channels < 1 || o->channels > MAX_CHANNELS ||
         (o->frame != 480 && o->frame != 512) || o->rate <= 0 || o->bitrate <= 0)
         return -1;
@@ -225,7 +234,7 @@ int main(int argc, char **argv)
     struct options o;
     if (parse(argc, argv, &o) < 0) {
         fprintf(stderr, "usage: eld-enc [-r rate] [-c channels] [-b bitrate] "
-                        "[-f 480|512] [--asc | --selftest] < pcm > frames\n");
+                        "[-f 480|512] [--loas] [--asc | --selftest] < pcm > frames\n");
         return 2;
     }
 

@@ -83,10 +83,18 @@ releases weekly.
 
 ## How ha-go2rtc-homekit uses it
 
-`eld-enc` reads 16-bit PCM on stdin and writes raw AAC-ELD frames on stdout,
-each one prefixed with its 2-byte big-endian length. `eld-enc --asc` prints the
-codec configuration that the stream negotiation needs. Run `eld-enc` with no
-valid arguments for its options.
+`eld-enc` reads 16-bit PCM on stdin and writes AAC-ELD on stdout. With
+`--loas` it writes a LOAS stream (the standard self-synchronising AAC stream
+format that, unlike ADTS, can carry AAC-ELD), with the stream configuration in
+every frame. go2rtc reads it through its exec transcoder:
+
+```yaml
+exec:eld-enc -r 16000 -f 480 --loas#backchannel=1#audio=pcml/16000#play=<stream>
+```
+
+Without `--loas` it writes raw frames, each prefixed with its 2-byte big-endian
+length (the format earlier test builds used). `eld-enc --asc` prints the codec
+configuration. Run `eld-enc` with no valid arguments for its options.
 
 ## Licences
 
