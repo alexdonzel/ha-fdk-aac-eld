@@ -9,5 +9,5 @@
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/alexdonzel/ha-fdk-aac-eld/issues",
   "requirements": [],
-  "version": "3.0.0.1"
+  "version": "3.0.0.2"
 }
