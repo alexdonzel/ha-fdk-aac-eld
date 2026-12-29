@@ -38,3 +38,14 @@ for args in "" "-f 512" "-r 24000 -b 32000" "-r 32000 -b 48000"; do
     "dist/$machine/eld-enc" $args --selftest
 done
 file "dist/$machine/eld-enc" 2>/dev/null || true
+
+enc="dist/$machine/eld-enc"
+if "$enc" --nut --loas </dev/null 2>/dev/null; then exit 1; fi
+if "$enc" --nut -f 512 </dev/null 2>/dev/null; then exit 1; fi
+dd if=/dev/zero of=build/input.pcm bs=960 count=80 2>/dev/null
+"$enc" --loas <build/input.pcm >build/legacy.loas
+test -s build/legacy.loas
+"$enc" --nut <build/input.pcm >build/doorbell.nut
+apk add --no-cache ffmpeg >/dev/null
+ffprobe -v error -show_entries packet=pts -of csv=p=0 build/doorbell.nut >build/pts
+awk 'NF && ($1 != (NR-1)*480) {exit 1} END {if (NR < 80) exit 1}' build/pts

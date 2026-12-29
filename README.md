@@ -83,18 +83,18 @@ releases weekly.
 
 ## How ha-go2rtc-homekit uses it
 
-`eld-enc` reads 16-bit PCM on stdin and writes AAC-ELD on stdout. With
-`--loas` it writes a LOAS stream (the standard self-synchronising AAC stream
-format that, unlike ADTS, can carry AAC-ELD), with the stream configuration in
-every frame. go2rtc reads it through its exec transcoder:
+`eld-enc` reads 16-bit PCM on stdin and writes AAC-ELD on stdout. Use
+`eld-enc --nut` for 16 kHz mono, 480-sample frames with the NUT-based
+go2rtc transcoder. The NUT stream carries the encoder's AudioSpecificConfig.
+Allow the exact executable path in go2rtc's exec allow-list.
 
 ```yaml
-exec:eld-enc -r 16000 -f 480 --loas#backchannel=1#audio=pcml/16000#play=<stream>
+transcode:
+  doorbell_eld: /path/to/eld-enc --nut#output=eld/16000/1
 ```
 
-Without `--loas` it writes raw frames, each prefixed with its 2-byte big-endian
-length (the format earlier test builds used). `eld-enc --asc` prints the codec
-configuration. Run `eld-enc` with no valid arguments for its options.
+Older builds can continue using `--loas`. With neither switch the output
+remains length-prefixed raw AAC-ELD. Use `--asc` to print the configuration.
 
 ## Licences
 

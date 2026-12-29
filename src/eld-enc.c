@@ -11,6 +11,8 @@
  *   -c CHANNELS  1 or 2 (default 1)
  *   -b BITRATE   bit rate in bit/s (default 24000)
  *   -f FRAME     samples per frame, 480 or 512 (default 480)
+ *   --nut        NUT v3, 16 kHz mono, 480 samples per packet
+ *   --loas       output self-framing LOAS
  *   --asc        print the AudioSpecificConfig as hex and exit
  *   --selftest   encode a test tone, decode it again and check the result
  *
@@ -35,7 +37,7 @@
 
 struct options {
     int rate, channels, bitrate, frame;
-    int asc, selftest, loas;
+    int asc, selftest, loas, nut;
 };
 
 static int open_encoder(HANDLE_AACENCODER *enc, const struct options *o)
@@ -110,12 +112,15 @@ static int write_au(const uint8_t *au, int len, int loas)
     return fflush(stdout);
 }
 
+#include "nut.h"
+
 static int run(HANDLE_AACENCODER enc, const struct options *o)
 {
     int16_t pcm[MAX_FRAME * MAX_CHANNELS];
     uint8_t au[MAX_AU];
     int samples = o->frame * o->channels;
 
+    uint64_t pts = 0;
     for (;;) {
         int r = read_full(stdin, pcm, (size_t)samples * sizeof(int16_t));
         if (r < 0) {
@@ -127,8 +132,12 @@ static int run(HANDLE_AACENCODER enc, const struct options *o)
             fprintf(stderr, "eld-enc: encoding failed\n");
             return 1;
         }
-        if (n > 0 && write_au(au, n, o->loas) < 0)
-            return errno == EPIPE ? 0 : 1;
+        if (n > 0) {
+            int ret = o->nut ? nut_frame(pts, au, n) : write_au(au, n, o->loas);
+            if (ret < 0)
+                return errno == EPIPE ? 0 : 1;
+            pts += o->frame;
+        }
         if (r == 1 && n == 0)
             return 0;
     }
@@ -200,13 +209,15 @@ static int selftest(HANDLE_AACENCODER enc, const AACENC_InfoStruct *info,
 
 static int parse(int argc, char **argv, struct options *o)
 {
-    *o = (struct options){ 16000, 1, 24000, 480, 0, 0, 0 };
+    *o = (struct options){ 16000, 1, 24000, 480, 0, 0, 0, 0 };
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "--asc"))
             o->asc = 1;
         else if (!strcmp(a, "--selftest"))
             o->selftest = 1;
+        else if (!strcmp(a, "--nut"))
+            o->nut = 1;
         else if (!strcmp(a, "--loas"))
             o->loas = 1;
         else if (i + 1 < argc && (!strcmp(a, "-r") || !strcmp(a, "-c") ||
@@ -221,6 +232,9 @@ static int parse(int argc, char **argv, struct options *o)
         } else
             return -1;
     }
+    if (o->nut && (o->loas || o->selftest || o->asc || o->channels != 1 ||
+                   o->rate != 16000 || o->frame != 480))
+        return -1;
     if (o->selftest)
         o->loas = 0; /* the selftest decodes raw frames */
     if (o->channels < 1 || o->channels > MAX_CHANNELS ||
@@ -234,7 +248,7 @@ int main(int argc, char **argv)
     struct options o;
     if (parse(argc, argv, &o) < 0) {
         fprintf(stderr, "usage: eld-enc [-r rate] [-c channels] [-b bitrate] "
-                        "[-f 480|512] [--loas] [--asc | --selftest] < pcm > frames\n");
+                        "[-f 480|512] [--loas | --nut] [--asc | --selftest] < pcm > frames\n");
         return 2;
     }
 
@@ -254,7 +268,7 @@ int main(int argc, char **argv)
     } else if (o.selftest) {
         ret = selftest(enc, &info, &o);
     } else {
-        ret = run(enc, &o);
+        ret = o.nut && nut_start(info.confBuf, info.confSize) ? 1 : run(enc, &o);
     }
     aacEncClose(&enc);
     return ret;
