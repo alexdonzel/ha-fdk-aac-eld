@@ -28,7 +28,7 @@ jobs:
           else
             grep -F 'Error submitting packet to decoder: Internal bug' stock.log
           fi
-      - name: Compare FFmpeg 8.1.3 with and without PR 26205
+      - name: Compare FFmpeg 8.1.3 with and without the PR 26205 rate tables
         run: |
           set -eu
           curl -fsSL --retry 3 https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26205.diff -o decoder.diff
@@ -45,7 +45,10 @@ jobs:
           }
           if decode baseline.pcm 2>before.log; then echo "Baseline unexpectedly succeeded"; exit 1; fi
           grep -F 'Error submitting packet to decoder: Internal bug' before.log
-          git apply --include='libavcodec/*' ../decoder.diff || patch -p1 --batch --forward < <(sed '/^diff --git a\/tests\//,$d' ../decoder.diff)
+          # 8.1.3 handles unsupported tables differently from master.
+          # Retain its guard and backport only the rate table changes.
+          git apply --include=libavcodec/aactab.c ../decoder.diff
+          test "$(git diff --name-only)" = libavcodec/aactab.c
           git diff --stat
           make -j4 ffmpeg > rebuild.log
           decode patched.pcm
