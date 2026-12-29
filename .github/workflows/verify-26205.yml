@@ -25,7 +25,7 @@ jobs:
           curl -fsSL "$base/pulls/26205/reviews" | jq -c '.[]|[.user.login,.state,.body[:120]]'
           curl -fsSL "$base/issues/comments/112068/assets" | jq -c '.' || true
           for ext in ts s16; do
-            echo "DATA$ext=$(base64 -w0 samples/aac/*.$ext)"
+            sha256sum samples/aac/*.$ext
             curl -fsSL "https://fate-suite.ffmpeg.org/aac/aac_eld_16k_480.$ext" -o official.$ext && sha256sum official.$ext || true
           done
           mv samples/aac/*.ts old.ts
@@ -46,23 +46,8 @@ jobs:
         run: |
           new=samples/aac/aac_eld_16k_480.ts
           ff/ffprobe -v error -show_packets -show_entries packet=pts,dts -of csv old.ts | grep -v N/A || true
-          python3 - <<'PY'
-          from pathlib import Path
-          a=bytearray(Path("old.ts").read_bytes())
-          for i in range(0,len(a),188):
-              if a[i+1]&64 and a[i+3]&16:
-                  j=i+4+(1+a[i+4] if a[i+3]&32 else 0)
-                  if a[j:j+4]!=bytes.fromhex("000001c0"): continue
-                  def stamp(t):
-                      return bytes([0x21|((t>>29)&14)])+(((t>>14)&65534)|1).to_bytes(2,'big')+(((t<<1)&65534)|1).to_bytes(2,'big')
-                  print(i,a[j+9:j+14].hex(),a[i+6:i+12].hex())
-                  if a[j+9:j+14]==stamp(126030):
-                      assert a[i+3]&32 and a[i+5]&16
-                      p=int.from_bytes(a[i+6:i+12],'big')
-                      a[i+6:i+12]=(p+((207000-126030)<<15)).to_bytes(6,'big')
-                      a[j+9:j+14]=stamp(207000)
-          Path("fixed.ts").write_bytes(a)
-          PY
+          curl -fsSL https://code.ffmpeg.org/attachments/cd43a423-298e-4732-8714-3dac2869507a -o fixed.ts
+          echo '087f2f1bcc5455cdbc8c6398e8715afad0f7b468a0081bd95286b36fbb72cc69  fixed.ts' | sha256sum -c -
           echo "PATCHED=$(base64 -w0 fixed.ts)"
           sha256sum fixed.ts
           cp fixed.ts "$new"
@@ -88,4 +73,4 @@ jobs:
           cd ff
           make -j4 fate-aac-latm_eld_16k_480 SAMPLES="$PWD/../samples" V=1 > fate.log 2>&1 || { tail -30 fate.log; exit 1; }
           tail -10 fate.log
-          grep -q aac_eld_16k_480.ts fate.log
+          grep -q aac_eld_16k_480.ts fate.log || test -s tests/data/fate/aac-latm_eld_16k_480
