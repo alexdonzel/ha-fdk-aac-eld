@@ -9,9 +9,12 @@ jobs:
     steps:
       - name: Identify the FFmpeg decoder change
         run: |
-          curl -fsSL --max-time 45 https://code.ffmpeg.org/api/v1/repos/FFmpeg/FFmpeg/pulls/26205 -o /tmp/pr.json
-          jq '{title, state, head: .head.sha, base: .base.sha}' /tmp/pr.json
-          jq -e '.title | test("ELD";"i")' /tmp/pr.json
-          curl -fsSL --max-time 45 https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26205.diff -o /tmp/decoder.diff
+          if ! curl --retry 2 -fsSL --max-time 25 https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26205.diff -o /tmp/decoder.diff || ! grep -q '^diff --git a/libavcodec/' /tmp/decoder.diff; then
+            git init -q
+            timeout 90 git fetch --no-tags --depth=8 https://code.ffmpeg.org/FFmpeg/FFmpeg.git refs/pull/26205/head
+            git log --oneline -5 FETCH_HEAD
+            git show --format= FETCH_HEAD > /tmp/decoder.diff
+          fi
           grep '^diff --git' /tmp/decoder.diff
           sha256sum /tmp/decoder.diff
+          grep -E '^\+[^+]' /tmp/decoder.diff | head -40

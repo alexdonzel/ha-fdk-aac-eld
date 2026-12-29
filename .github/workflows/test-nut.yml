@@ -2,6 +2,7 @@ name: Test NUT encoder
 on:
   push:
     branches: ['test/homekit-nut-*']
+    paths-ignore: ['.github/workflows/ffmpeg-check.yml']
 permissions:
   contents: read
 jobs:
