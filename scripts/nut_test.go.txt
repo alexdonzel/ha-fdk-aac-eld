@@ -15,11 +15,20 @@ func TestDoorbellPipe(t *testing.T) {
     f, err := os.Open("../../../build/doorbell.nut")
     if err != nil { t.Fatal(err) }
     defer f.Close()
-    if _, err = openAudio(f, core.ParseCodecString("eld/16000/1")); err != nil { t.Fatal(err) }
+    prod, err := openAudio(f, core.ParseCodecString("eld/16000/1"))
+    if err != nil { t.Fatal(err) }
+    media := prod.GetMedias()[0]
+    rec, err := prod.GetTrack(media, media.Codecs[0])
+    if err != nil { t.Fatal(err) }
+    packets := 0
+    rec.Input = func(p *rtp.Packet) { packets++ }
+    err = prod.Start()
+    t.Log("read", packets, "frames", err)
+    if packets < 80 { t.Fatal("missing NUT frames") }
 }
 
 func TestDoorbellPipeLiveEncoder(t *testing.T) {
-    log = zerolog.Nop()
+    log = zerolog.New(os.Stderr)
     encoder, err := filepath.Abs("../../../dist/x86_64/eld-enc")
     if err != nil { t.Fatal(err) }
     allowPaths = []string{encoder}
@@ -48,8 +57,9 @@ func TestDoorbellPipeLiveEncoder(t *testing.T) {
         select {
         case <-tick.C:
             ts += 160
-            mic.track.Input(&rtp.Packet{Header: rtp.Header{Timestamp: ts}, Payload: make([]byte,160)})
+            mic.track.Input(&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: uint16(ts/160), SSRC: 1, Timestamp: ts}, Payload: make([]byte,160)})
         case track := <-cam.tracks:
+            t.Log("camera received track", track.Codec)
             if track.Codec.Name != core.CodecELD || track.Codec.ClockRate != 16000 || track.Codec.Channels != 1 { t.Fatal(track.Codec) }
             sink := core.NewSender(dst,track.Codec)
             sink.Handler = func(pkt *rtp.Packet) { if len(pkt.Payload) > 0 { pts <- pkt.Timestamp } }
