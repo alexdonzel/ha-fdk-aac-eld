@@ -37,9 +37,12 @@ func TestDoorbellPipeLiveEncoder(t *testing.T) {
         Codecs: []*core.Codec{{Name: core.CodecELD, ClockRate: 16000, Channels: 1}}}
     cam := &camera{Connection: core.Connection{Medias: []*core.Media{dst}},
         tracks: make(chan *core.Receiver, 1), done: make(chan struct{})}
-    streams.HandleFunc("testeldcam", func(string) (core.Producer, error) { return cam, nil })
-    stream, err := streams.New("real_encoder", "testeldcam:")
-    if err != nil { t.Fatal(err) }
+    // Keep the camera connected for the full test, like an open live view.
+    // A backchannel-only mock has no video receivers and is otherwise
+    // stopped as unused before the encoder produces its first packet.
+    stream := streams.NewStream(nil)
+    stream.AddProducer(cam)
+    defer stream.RemoveProducer(cam)
     mic := &microphone{Connection: core.Connection{Medias: []*core.Media{{
         Kind: core.KindAudio, Direction: core.DirectionRecvonly,
         Codecs: []*core.Codec{{Name: core.CodecG722, ClockRate: 8000}},
