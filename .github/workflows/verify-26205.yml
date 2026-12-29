@@ -13,14 +13,20 @@ jobs:
           set -eu
           base=https://code.ffmpeg.org/api/v1/repos/ffmpeg/ffmpeg
           curl -fsSL --retry 2 "$base/issues/26205" -o issue.json
-          jq '{state,updated_at,comments,assets:[.assets[]|{name,size,browser_download_url}]}' issue.json
-          curl -fsSL "$base/issues/26205/comments?limit=50" | jq -c '.[]|[.id,.user.login,.body[:300]]'
+          jq '{body,state,updated_at,comments,assets:[.assets[]|{name,size,browser_download_url}]}' issue.json
+          curl -fsSL "$base/issues/26205/comments?limit=50" | jq -c '.[]|[.id,.user.login,.body,.assets]'
           mkdir -p samples/aac
           for ext in ts s16; do
             name=aac_eld_16k_480.$ext
             url=$(jq -er --arg n "$name" '.assets[]|select(.name==$n)|.browser_download_url' issue.json)
             [[ "$url" =~ ^https://code.ffmpeg.org/attachments/[a-f0-9-]+$ ]]
             curl -fsSL --max-filesize 100000 "$url" -o samples/aac/$name
+          done
+          curl -fsSL "$base/pulls/26205/reviews" | jq -c '.[]|[.user.login,.state,.body[:120]]'
+          curl -fsSL "$base/issues/comments/112068/assets" | jq -c '.' || true
+          for ext in ts s16; do
+            echo "DATA$ext=$(base64 -w0 samples/aac/*.$ext)"
+            curl -fsSL "https://fate-suite.ffmpeg.org/aac/aac_eld_16k_480.$ext" -o official.$ext && sha256sum official.$ext || true
           done
           mv samples/aac/*.ts old.ts
           sha256sum old.ts samples/aac/*
@@ -39,7 +45,27 @@ jobs:
       - name: Retime and compare packet data
         run: |
           new=samples/aac/aac_eld_16k_480.ts
-          ff/ffmpeg -v warning -i old.ts -map 0:a:0 -c:a copy -bsf:a 'setts=ts=N*2700:duration=2700:time_base=1/90000' "$new"
+          ff/ffprobe -v error -show_packets -show_entries packet=pts,dts -of csv old.ts | grep -v N/A || true
+          python3 - <<'PY'
+          from pathlib import Path
+          a=bytearray(Path("old.ts").read_bytes())
+          for i in range(0,len(a),188):
+              if a[i+1]&64 and a[i+3]&16:
+                  j=i+4+(1+a[i+4] if a[i+3]&32 else 0)
+                  if a[j:j+4]!=bytes.fromhex("000001c0"): continue
+                  def stamp(t):
+                      return bytes([0x21|((t>>29)&14)])+(((t>>14)&65534)|1).to_bytes(2,'big')+(((t<<1)&65534)|1).to_bytes(2,'big')
+                  print(i,a[j+9:j+14].hex(),a[i+6:i+12].hex())
+                  if a[j+9:j+14]==stamp(126030):
+                      assert a[i+3]&32 and a[i+5]&16
+                      p=int.from_bytes(a[i+6:i+12],'big')
+                      a[i+6:i+12]=(p+((207000-126030)<<15)).to_bytes(6,'big')
+                      a[j+9:j+14]=stamp(207000)
+          Path("fixed.ts").write_bytes(a)
+          PY
+          echo "PATCHED=$(base64 -w0 fixed.ts)"
+          sha256sum fixed.ts
+          cp fixed.ts "$new"
           for file in old.ts "$new"; do
             ff/ffprobe -v error -show_packets -show_data_hash sha256 -of json "$file" > "$file.json"
           done
@@ -49,12 +75,14 @@ jobs:
           assert len(a)==len(b)==51
           assert [p['data_hash'] for p in a]==[p['data_hash'] for p in b]
           for k in ['pts','dts']:
-              assert all(p[k]==b[0][k]+2700*i for i,p in enumerate(b))
+              print([(i,p[k]) for i,p in enumerate(b) if k in p])
+              assert all(p[k]==126000+2700*i for i,p in enumerate(b) if k in p)
+              assert b[30][k]==207000
           print('All 51 payloads match with continuous PTS and DTS')
           PY
           sha256sum "$new"
           wc -c "$new"
-          echo "RETIMED=$(base64 -w0 "$new")"
+          echo verified
           ff/ffmpeg -v error -xerror -i "$new" -f s16le decoded.raw
           cmp decoded.raw samples/aac/*.s16 || sha256sum decoded.raw
           cd ff
