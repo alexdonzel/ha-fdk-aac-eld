@@ -19,3 +19,9 @@ jobs:
           git checkout d4adb04a1c17c20adbae0eaf8bcff673b72ef2c1
           cp ../scripts/nut_test.go.txt internal/exec/doorbell_test.go
           go test ./internal/exec -run TestDoorbellPipe -v
+      - name: Check stock HA decoder with 16 kHz mono ELD frames
+        run: |
+          docker run --rm --network none -v "$PWD/build:/samples:ro" --entrypoint ffmpeg \
+            ghcr.io/home-assistant/home-assistant:2026.12.4 -nostdin -xerror -c:a aac -i /samples/doorbell.nut \
+            -map 0:a:0 -c:a pcm_s16le -f s16le - > decoded.pcm
+          test "$(wc -c < decoded.pcm)" -eq "$(( $(wc -l < build/pts) * 480 * 2 ))"
