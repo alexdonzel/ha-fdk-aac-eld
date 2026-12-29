@@ -2,7 +2,6 @@ name: Test NUT encoder
 on:
   push:
     branches: ['test/homekit-nut-*']
-    paths-ignore: ['.github/workflows/ffmpeg-check.yml']
 permissions:
   contents: read
 jobs:
@@ -20,9 +19,37 @@ jobs:
           git checkout d4adb04a1c17c20adbae0eaf8bcff673b72ef2c1
           cp ../scripts/nut_test.go.txt internal/exec/doorbell_test.go
           go test ./internal/exec -run TestDoorbellPipe -v
-      - name: Check stock HA decoder with 16 kHz mono ELD frames
+      - name: Reproduce the decoder issue in stock Core 2026.12.4
         run: |
-          docker run --rm --network none -v "$PWD/build:/samples:ro" --entrypoint ffmpeg \
+          if docker run --rm --network none -v "$PWD/build:/samples:ro" --entrypoint ffmpeg \
             ghcr.io/home-assistant/home-assistant:2026.12.4 -nostdin -xerror -c:a aac -i /samples/doorbell.nut \
-            -map 0:a:0 -c:a pcm_s16le -f s16le - > decoded.pcm
-          test "$(wc -c < decoded.pcm)" -eq "$(( $(wc -l < build/pts) * 480 * 2 ))"
+            -map 0:a:0 -c:a pcm_s16le -f s16le - > decoded.pcm 2>stock.log; then
+            echo "Stock FFmpeg decoded the test stream"
+          else
+            grep -F 'Error submitting packet to decoder: Internal bug' stock.log
+          fi
+      - name: Compare FFmpeg 8.1.3 with and without PR 26205
+        run: |
+          set -eu
+          curl -fsSL --retry 3 https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26205.diff -o decoder.diff
+          echo 'f14877ac57d1ec1b822a1c2bc0292eae95b74977a730f164d65a8142a94589f2  decoder.diff' | sha256sum -c -
+          git clone --depth 1 --branch n8.1.3 https://github.com/FFmpeg/FFmpeg.git ff
+          cd ff
+          ./configure --disable-everything --disable-doc --disable-network --disable-x86asm \
+            --disable-debug --disable-ffprobe --disable-ffplay --enable-ffmpeg --enable-protocol=file \
+            --enable-demuxer=nut --enable-decoder=aac --enable-encoder=pcm_s16le --enable-muxer=pcm_s16le \
+            --enable-filter=aresample --enable-filter=aformat > configure.log
+          make -j4 ffmpeg > build.log
+          decode() {
+            ./ffmpeg -nostdin -xerror -c:a aac -i ../build/doorbell.nut -map 0:a:0 -c:a pcm_s16le -f s16le -y "$1"
+          }
+          if decode baseline.pcm 2>before.log; then echo "Baseline unexpectedly succeeded"; exit 1; fi
+          grep -F 'Error submitting packet to decoder: Internal bug' before.log
+          git apply --include='libavcodec/*' ../decoder.diff || patch -p1 --batch --forward < <(sed '/^diff --git a\/tests\//,$d' ../decoder.diff)
+          git diff --stat
+          make -j4 ffmpeg > rebuild.log
+          decode patched.pcm
+          frames=$(wc -l < ../build/pts)
+          bytes=$(wc -c < patched.pcm)
+          echo "$frames AAC-ELD packets, $bytes PCM bytes"
+          test "$bytes" -eq "$((frames * 480 * 2))"
