@@ -14,8 +14,8 @@ jobs:
         with:
           go-version: "1.26"
       - run: |
-          git clone --quiet --filter=blob:none https://github.com/alexdonzel/go2rtc.git build/rtc
-          cd build/rtc
+          git clone --quiet --filter=blob:none https://github.com/alexdonzel/go2rtc.git rtc
+          cd rtc
           git checkout d4adb04a1c17c20adbae0eaf8bcff673b72ef2c1
-          cp ../../scripts/nut_test.go.txt internal/exec/doorbell_test.go
+          cp ../scripts/nut_test.go.txt internal/exec/doorbell_test.go
           go test ./internal/exec -run TestDoorbellPipe -v
