@@ -1,0 +1,17 @@
+name: Inspect FFmpeg test revision
+on:
+  push:
+    branches: ['test/homekit-nut-*']
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Identify the FFmpeg decoder change
+        run: |
+          curl -fsSL --max-time 45 https://code.ffmpeg.org/api/v1/repos/FFmpeg/FFmpeg/pulls/26205 -o /tmp/pr.json
+          jq '{title, state, head: .head.sha, base: .base.sha}' /tmp/pr.json
+          jq -e '.title | test("ELD";"i")' /tmp/pr.json
+          curl -fsSL --max-time 45 https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26205.diff -o /tmp/decoder.diff
+          grep '^diff --git' /tmp/decoder.diff
+          sha256sum /tmp/decoder.diff
